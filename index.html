@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>(AR) واجهة تتبع اليد - واقع معزز</title>
+  <style>
+    :root {
+      --glass-rgb: 15, 23, 42;
+      --glass-alpha: 0.58;
+      --glass-blur: 14px;
+      --accent: #38bdf8;
+      --ui-distance: 4m;
+      --ui-scale: 0.72;
+      --ui-z: -360px;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; padding: 0; background: #000; color: #f8fafc; height: 100dvh; width: 100vw; overflow: hidden; }
+
+    #vr-stage {
+      position: fixed; inset: 0; display: flex; width: 100vw; height: 100dvh; background: #000;
+      perspective: 900px; perspective-origin: 50% 50%; transform-style: preserve-3d;
+    }
+    .eye-viewport { position: relative; flex: 1; height: 100%; overflow: hidden; transform-style: preserve-3d; }
+    #eye-right { display: none; }
+    #vr-stage.split #eye-right { display: block; border-right: 2px solid #000; }
+
+    .cam-view { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; }
+    .cam-view.mirrored { transform: scaleX(-1); }
+    .dim-layer { position: absolute; inset: 0; background: rgba(2, 6, 23, 0.22); z-index: 2; pointer-events: none; }
+
+    .world-anchor {
+      position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      z-index: 10; transition: transform 0.08s linear; pointer-events: none;
+      transform-style: preserve-3d;
+      --tx: 0px; --ty: 0px;
+      transform: translate3d(var(--tx), var(--ty), var(--ui-z)) scale(var(--ui-scale));
+    }
+    .world-anchor .interactive { pointer-events: auto; }
+
+    #hand-canvas {
+      position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover;
+      pointer-events: none; z-index: 1200;
+    }
+    #hand-canvas.mirrored { transform: scaleX(-1); }
+
+    #cursor {
+      position: fixed; width: 28px; height: 28px; border-radius: 50%;
+      border: 2.5px solid #ffffff; background: transparent;
+      transform: translate(-50%, -50%); pointer-events: none; z-index: 1300;
+      display: flex; align-items: center; justify-content: center; font-size: 12px; color: #fff;
+      transition: background 0.08s ease, transform 0.08s ease;
+    }
+    #cursor.pinching { background: rgba(148, 163, 184, 0.75); transform: translate(-50%, -50%) scale(0.92); }
+
+    .top-bar {
+      position: fixed; top: max(14px, env(safe-area-inset-top)); right: 14px; left: 14px;
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; z-index: 1100;
+    }
+    #status {
+      background: rgba(var(--glass-rgb), 0.82); backdrop-filter: blur(var(--glass-blur));
+      border: 1px solid rgba(148, 163, 184, 0.35); padding: 8px 14px; border-radius: 12px; font-size: 13px; font-weight: 600;
+    }
+    .quick-bar { display: flex; gap: 6px; align-items: center; }
+    .controls { display: none; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .controls.open { display: flex; }
+    .ctrl-btn {
+      background: rgba(var(--glass-rgb), 0.82); backdrop-filter: blur(var(--glass-blur));
+      color: #f8fafc; border: 1px solid rgba(148, 163, 184, 0.35); padding: 8px 12px; border-radius: 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .ctrl-btn.hovered, .ctrl-btn:hover { border-color: var(--accent); transform: scale(1.05); }
+    .ctrl-btn.active-dist { border-color: var(--accent); background: rgba(56, 189, 248, 0.28); }
+    #dots-btn, #gear-btn { font-size: 18px; letter-spacing: 2px; padding: 6px 12px; line-height: 1; }
+
+    .grid { display: none; flex-direction: column; align-items: center; gap: 16px; padding: 12px; }
+    .grid.visible { display: flex; }
+    .page { display: none; flex-direction: column; align-items: center; gap: 16px; }
+    .page.active { display: flex; }
+    .app-row { display: flex; justify-content: center; align-items: center; gap: 16px; flex-wrap: nowrap; }
+    .app-icon {
+      width: 102px; height: 102px; border-radius: 50%;
+      background: rgba(var(--glass-rgb), var(--glass-alpha)); backdrop-filter: blur(var(--glass-blur));
+      border: 2px solid rgba(255, 255, 255, 0.35); display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 4px; cursor: pointer; user-select: none; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .app-icon.hovered { transform: scale(1.08); border-color: var(--accent); }
+    .app-icon svg { width: 40px; height: 40px; }
+    .emoji { font-size: 34px; line-height: 1; }
+    .label { font-size: 12px; font-weight: 700; }
+
+    .pager {
+      display: flex; align-items: center; gap: 12px;
+      background: rgba(var(--glass-rgb), 0.72); backdrop-filter: blur(var(--glass-blur));
+      border: 1px solid rgba(255,255,255,0.2); padding: 6px 14px; border-radius: 999px;
+    }
+    .page-btn {
+      background: rgba(255,255,255,0.14); color: #fff; border: 1px solid rgba(255,255,255,0.25);
+      border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .page-btn.hovered { border-color: var(--accent); background: rgba(56,189,248,0.35); }
+    .page-dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,0.35); }
+    .page-dot.active { background: #fff; }
+
+    .modal-wrap { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; z-index: 40; padding: 14px; pointer-events: auto; }
+    .modal-wrap.open { display: flex; }
+    .modal-card {
+      background: rgba(var(--glass-rgb), 0.92); backdrop-filter: blur(var(--glass-blur));
+      border: 2px solid var(--accent); border-radius: 24px; padding: 20px; text-align: center;
+      width: min(94%, 460px); max-height: 78vh; overflow-y: auto; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+    }
+    .close-btn {
+      margin-top: 14px; padding: 10px 26px; border: 2px solid var(--accent); border-radius: 14px;
+      background: #0284c7; color: #fff; font-size: 14px; font-weight: 700; cursor: pointer;
+    }
+    .close-btn.hovered { background: #22c55e; border-color: #86efac; }
+
+    #cc-overlay {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.45); backdrop-filter: blur(18px);
+      display: none; align-items: center; justify-content: center; z-index: 1150; padding: 16px;
+    }
+    #cc-overlay.open { display: flex; }
+    .cc-panel {
+      width: min(92vw, 380px); background: rgba(var(--glass-rgb), 0.88);
+      border: 1px solid rgba(255,255,255,0.22); border-radius: 32px; padding: 20px; color: #fff;
+    }
+    .cc-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 14px 0; }
+    .cc-tile {
+      aspect-ratio: 1; border-radius: 50%; background: rgba(255,255,255,0.14);
+      border: 1px solid rgba(255,255,255,0.2); display: flex; align-items: center; justify-content: center; font-size: 22px; cursor: pointer;
+    }
+    .cc-tile.on-blue { background: #0a84ff; }
+    .cc-tile.on-orange { background: #ff9f0a; }
+    .cc-tile.on-green { background: #30d158; }
+    .setting-box { background: rgba(255,255,255,0.08); border-radius: 14px; padding: 10px; margin-top: 8px; text-align: right; font-size: 13px; }
+    #sport-canvas { width: 100%; height: 220px; border-radius: 16px; background: #0f172a; border: 1px solid rgba(255,255,255,0.22); display: block; }
+
+    #vr-stage.split .app-icon { width: 70px; height: 70px; }
+    #vr-stage.split .app-icon svg { width: 26px; height: 26px; }
+    #vr-stage.split .emoji { font-size: 22px; }
+    @media (max-width: 650px) {
+      .app-icon { width: 64px; height: 64px; }
+      .app-icon svg { width: 24px; height: 24px; }
+      .emoji { font-size: 22px; }
+      .label { font-size: 10px; }
+      .app-row { gap: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="vr-stage">
+    <div class="eye-viewport" id="eye-left">
+      <video id="camera-bg" class="cam-view mirrored" autoplay playsinline webkit-playsinline muted></video>
+      <div class="dim-layer"></div>
+      <div class="world-anchor" id="anchor-left">
+        <div class="grid interactive visible" id="apps-grid">
+          <div class="page active" id="page-1">
+            <div class="app-row">
+              <div class="app-icon pinch-target" data-app="يوتيوب" data-type="youtube">
+                <svg viewBox="0 0 24 24"><rect x="1" y="4" width="22" height="16" rx="5" fill="#FF0000"/><polygon points="10,8.5 16,12 10,15.5" fill="#FFFFFF"/></svg>
+                <div class="label">يوتيوب</div>
+              </div>
+              <div class="app-icon pinch-target" data-app="كروم" data-type="chrome">
+                <svg viewBox="0 0 48 48">
+                  <circle cx="24" cy="24" r="22" fill="#4CAF50"/>
+                  <path d="M24,2 A22,22 0 0,1 43,13 L24,13 Z" fill="#F44336"/>
+                  <path d="M43,13 A22,22 0 0,1 24,46 L33.5,29.5 L24,13 Z" fill="#FFC107"/>
+                  <circle cx="24" cy="24" r="10" fill="#FFFFFF"/>
+                  <circle cx="24" cy="24" r="8" fill="#2196F3"/>
+                </svg>
+                <div class="label">كروم</div>
+              </div>
+              <div class="app-icon pinch-target" data-app="الإعدادات" data-type="settings"><div class="emoji">⚙️</div><div class="label">الإعدادات</div></div>
+              <div class="app-icon pinch-target" data-app="الخرائط" data-type="maps"><div class="emoji">🗺️</div><div class="label">الخرائط</div></div>
+            </div>
+
+            <div class="app-row">
+              <div class="app-icon pinch-target" data-app="الآلة الحاسبة" data-type="calc"><div class="emoji">🧮</div><div class="label">الآلة</div></div>
+              <div class="app-icon pinch-target" data-app="الرياضة VR" data-type="sport"><div class="emoji">🏃</div><div class="label">الرياضة</div></div>
+              <div class="app-icon pinch-target" data-app="الموسيقى" data-type="music"><div class="emoji">🎵</div><div class="label">الموسيقى</div></div>
+              <div class="app-icon pinch-target" data-app="الصور" data-type="photos"><div class="emoji">🖼️</div><div class="label">الصور</div></div>
+              <div class="app-icon pinch-target" data-app="الساعة" data-type="clock"><div class="emoji">⏰</div><div class="label">الساعة</div></div>
+            </div>
+
+            <div class="app-row">
+              <div class="app-icon pinch-target" data-app="الطقس" data-type="weather"><div class="emoji">⛅</div><div class="label">الطقس</div></div>
+              <div class="app-icon pinch-target" data-app="الرسائل" data-type="messages"><div class="emoji">💬</div><div class="label">الرسائل</div></div>
+              <div class="app-icon pinch-target" data-app="الملاحظات" data-type="notes"><div class="emoji">📝</div><div class="label">الملاحظات</div></div>
+              <div class="app-icon pinch-target" data-app="البطارية" data-type="battery"><div class="emoji">🔋</div><div class="label">البطارية</div></div>
+            </div>
+          </div>
+
+          <div class="page" id="page-2">
+            <div class="app-row">
+              <div class="app-icon pinch-target" data-app="واتساب" data-type="whatsapp"><div class="emoji">💬</div><div class="label">واتساب</div></div>
+              <div class="app-icon pinch-target" data-app="آب ستور" data-type="appstore"><div class="emoji">🛍️</div><div class="label">آب ستور</div></div>
+              <div class="app-icon pinch-target" data-app="آبل" data-type="apple"><div class="emoji"></div><div class="label">آبل</div></div>
+              <div class="app-icon pinch-target" data-app="قسم الشاشة AR" data-type="ar-split"><div class="emoji">🥽</div><div class="label">قسم AR</div></div>
+              <div class="app-icon pinch-target" data-app="تثبيت المكان" data-type="recenter"><div class="emoji">🧭</div><div class="label">تثبيت</div></div>
+            </div>
+          </div>
+
+          <div class="pager">
+            <button class="page-btn pinch-target" onclick="switchPage(1)">الصفحة 1</button>
+            <div class="page-dot active" id="dot-1"></div>
+            <div class="page-dot" id="dot-2"></div>
+            <button class="page-btn pinch-target" onclick="switchPage(2)">الصفحة 2</button>
+          </div>
+        </div>
+
+        <div class="modal-wrap" id="modal">
+          <div class="modal-card interactive" id="modal-card">
+            <div id="modal-emoji" style="font-size:42px;"></div>
+            <h3 id="modal-title" style="margin:6px 0 8px;"></h3>
+            <div id="modal-body"></div>
+            <button id="close-modal-btn" class="close-btn pinch-target" onclick="closeModal()">إغلاق</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="eye-viewport" id="eye-right">
+      <video id="camera-bg-right" class="cam-view mirrored" autoplay playsinline webkit-playsinline muted></video>
+      <div class="dim-layer"></div>
+      <div class="world-anchor" id="anchor-right"></div>
+    </div>
+  </div>
+
+  <div id="cc-overlay">
+    <div class="cc-panel">
+      <div style="display:flex;justify-content:space-between;font-weight:700;">
+        <span>مركز التحكم</span>
+        <span id="cc-clock" style="direction:ltr;">12:00 AM</span>
+      </div>
+      <div class="cc-grid">
+        <div class="cc-tile pinch-target" onclick="this.classList.toggle('on-orange')">✈️</div>
+        <div class="cc-tile pinch-target on-blue" onclick="this.classList.toggle('on-blue')">📶</div>
+        <div class="cc-tile pinch-target on-green" onclick="this.classList.toggle('on-green')">📡</div>
+        <div class="cc-tile pinch-target" onclick="closeControlCenter()">✖️</div>
+      </div>
+    </div>
+  </div>
+
+  <canvas id="hand-canvas" class="mirrored"></canvas>
+  <div id="cursor"></div>
+
+  <div class="top-bar">
+    <div id="status">جاري تشغيل الكاميرا...</div>
+    <div class="quick-bar">
+      <button class="ctrl-btn pinch-target" id="dots-btn" onclick="openControlCenter()" title="مركز التحكم">•••</button>
+      <button class="ctrl-btn pinch-target" id="gear-btn" onclick="toggleControls()" title="الإعدادات">⚙️</button>
+    </div>
+    <div class="controls" id="controls-panel">
+      <button class="ctrl-btn pinch-target dist-btn" data-meters="3" onclick="setUiDistance(3)">بعد 3م</button>
+      <button class="ctrl-btn pinch-target dist-btn active-dist" data-meters="4" onclick="setUiDistance(4)">بعد 4م</button>
+      <button class="ctrl-btn pinch-target dist-btn" data-meters="5" onclick="setUiDistance(5)">بعد 5م</button>
+      <button class="ctrl-btn pinch-target" onclick="toggleMirror()">عكس يمين/يسار</button>
+      <button class="ctrl-btn pinch-target" id="flip-btn" onclick="flipCamera()">الكاميرا الخلفية</button>
+      <button class="ctrl-btn pinch-target" onclick="toggleArSplit()">تقسيم AR/VR</button>
+      <button class="ctrl-btn pinch-target" onclick="toggleGrid()">إظهار/إخفاء التطبيقات</button>
+      <button class="ctrl-btn pinch-target" onclick="recenterWorld()">تثبيت المكان</button>
+      <button class="ctrl-btn pinch-target" id="toggle-cam-btn" onclick="toggleCamera()">إيقاف الكاميرا</button>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <script>
+    const statusEl = document.getElementById('status');
+    const cursorEl = document.getElementById('cursor');
+    const videoEl = document.getElementById('camera-bg');
+    const videoRightEl = document.getElementById('camera-bg-right');
+    const canvasEl = document.getElementById('hand-canvas');
+    const ctx = canvasEl.getContext('2d');
+    const vrStage = document.getElementById('vr-stage');
+    const anchorLeft = document.getElementById('anchor-left');
+    const anchorRight = document.getElementById('anchor-right');
+    const gridEl = document.getElementById('apps-grid');
+    const modal = document.getElementById('modal');
+    const modalCard = document.getElementById('modal-card');
+    const modalBody = document.getElementById('modal-body');
+    const ccOverlay = document.getElementById('cc-overlay');
+    const controlsPanel = document.getElementById('controls-panel');
+    const flipBtn = document.getElementById('flip-btn');
+    const toggleCamBtn = document.getElementById('toggle-cam-btn');
+
+    let smoothX = window.innerWidth / 2, smoothY = window.innerHeight / 2;
+    let wasIndexTouch = false, wasPinkyTouch = false, wasRingTouch = false;
+    let lastClickTime = 0, lastScrollTime = 0;
+    let currentFacing = 'user', isMirrored = true, gridVisible = true, arSplitEnabled = false;
+    let activeStream = null, camRunning = false, rafId = null, isProcessing = false;
+    let baseAlpha = null, baseBeta = null, currentAlpha = 0, currentBeta = 45;
+    let orientationGranted = false;
+    let sportTimer = null, playerX = 0, yawOffset = 0, score = 0;
+    let cursorArrowTimer = null;
+
+    const HAND_CONNECTIONS = [
+      [0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+      [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]
+    ];
+
+    function setUiDistance(meters) {
+      const m = Math.max(3, Math.min(5, Number(meters) || 4));
+      const scaleMap = { 3: 0.82, 4: 0.72, 5: 0.62 };
+      const zMap = { 3: -240, 4: -360, 5: -480 };
+      const scale = scaleMap[m] ?? (1 - (m - 1) * 0.09);
+      const z = zMap[m] ?? (-m * 90);
+      document.documentElement.style.setProperty('--ui-distance', `${m}m`);
+      document.documentElement.style.setProperty('--ui-scale', String(scale));
+      document.documentElement.style.setProperty('--ui-z', `${z}px`);
+      document.querySelectorAll('.dist-btn').forEach((btn) => {
+        btn.classList.toggle('active-dist', Number(btn.dataset.meters) === m);
+      });
+      syncRightEye();
+    }
+
+    function updateClock() {
+      document.getElementById('cc-clock').textContent = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+    }
+    setInterval(updateClock, 1000); updateClock();
+
+    function showCursorArrow(arrow) {
+      cursorEl.textContent = arrow;
+      clearTimeout(cursorArrowTimer);
+      cursorArrowTimer = setTimeout(() => { cursorEl.textContent = ''; }, 380);
+    }
+
+    function openControlCenter() { updateClock(); ccOverlay.classList.add('open'); }
+    function closeControlCenter() { ccOverlay.classList.remove('open'); }
+    function toggleControls() { controlsPanel.classList.toggle('open'); }
+    function toggleGrid() { gridVisible = !gridVisible; gridEl.classList.toggle('visible', gridVisible); syncRightEye(); }
+
+    function switchPage(n) {
+      document.getElementById('page-1').classList.toggle('active', n === 1);
+      document.getElementById('page-2').classList.toggle('active', n === 2);
+      document.getElementById('dot-1').classList.toggle('active', n === 1);
+      document.getElementById('dot-2').classList.toggle('active', n === 2);
+      syncRightEye();
+    }
+
+    function toggleMirror() {
+      isMirrored = !isMirrored;
+      videoEl.classList.toggle('mirrored', isMirrored);
+      videoRightEl.classList.toggle('mirrored', isMirrored);
+      canvasEl.classList.toggle('mirrored', isMirrored);
+    }
+
+    async function requestOrientationPermission() {
+      try {
+        if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+          const res = await DeviceOrientationEvent.requestPermission();
+          orientationGranted = res === 'granted';
+          if (!orientationGranted) {
+            statusEl.textContent = 'تم رفض إذن الحركة — فعّله من إعدادات Safari';
+            return false;
+          }
+        } else {
+          orientationGranted = true;
+        }
+        return true;
+      } catch (_) {
+        statusEl.textContent = 'تعذر طلب إذن الحركة داخل الإطار (جرّب فتح الصفحة مباشرة عبر HTTPS)';
+        return false;
+      }
+    }
+
+    async function recenterWorld() {
+      const ok = await requestOrientationPermission();
+      if (!ok) return;
+      baseAlpha = currentAlpha; baseBeta = currentBeta;
+      applyWorldTransform(0, 0);
+      statusEl.textContent = 'تم تثبيت الشاشة في مكانها ✅';
+    }
+
+    function applyWorldTransform(tx, ty) {
+      const styleValue = `translate3d(${tx}px, ${ty}px, var(--ui-z)) scale(var(--ui-scale))`;
+      anchorLeft.style.transform = styleValue;
+      anchorRight.style.transform = styleValue;
+    }
+
+    function syncRightEye() { if (arSplitEnabled) anchorRight.innerHTML = anchorLeft.innerHTML; }
+    function toggleArSplit() {
+      arSplitEnabled = !arSplitEnabled;
+      vrStage.classList.toggle('split', arSplitEnabled);
+      if (arSplitEnabled && activeStream) videoRightEl.srcObject = activeStream;
+      syncRightEye();
+    }
+
+    function angleDiff(a, b) { let d = a - b; while (d > 180) d -= 360; while (d < -180) d += 360; return d; }
+
+    window.addEventListener('deviceorientation', (e) => {
+      if (e.alpha == null || e.beta == null) return;
+      currentAlpha = e.alpha; currentBeta = e.beta;
+      if (baseAlpha === null) { baseAlpha = currentAlpha; baseBeta = currentBeta; }
+      yawOffset = angleDiff(currentAlpha, baseAlpha);
+      applyWorldTransform(yawOffset * 18, (currentBeta - baseBeta) * 14);
+    });
+
+    document.addEventListener('pointerdown', async () => {
+      if (!orientationGranted) await requestOrientationPermission();
+    }, { once: true });
+
+    function openModal(name, emoji, type) {
+      stopSport();
+      document.getElementById('modal-emoji').textContent = emoji;
+      document.getElementById('modal-title').textContent = name;
+
+      if (type === 'settings') {
+        modalBody.innerHTML = `
+          <div class="setting-box"><div>الشفافية الزجاجية:</div><input type="range" min="15" max="90" value="58" style="width:100%;" oninput="document.documentElement.style.setProperty('--glass-alpha', this.value/100); syncRightEye();"></div>
+          <div class="setting-box"><div>الضبابية:</div><input type="range" min="0" max="36" value="14" style="width:100%;" oninput="document.documentElement.style.setProperty('--glass-blur', this.value+'px'); syncRightEye();"></div>
+          <div class="setting-box"><div>بعد التطبيقات (3 إلى 5 أمتار):</div><input type="range" min="3" max="5" step="0.5" value="4" style="width:100%;" oninput="setUiDistance(this.value);"></div>
+        `;
+      } else if (type === 'youtube') {
+        modalBody.innerHTML = `<button class="ctrl-btn pinch-target" onclick="window.open('https://www.youtube.com','_blank')">فتح يوتيوب</button>`;
+      } else if (type === 'chrome') {
+        modalBody.innerHTML = `<button class="ctrl-btn pinch-target" onclick="window.open('https://www.google.com','_blank')">فتح كروم</button>`;
+      } else if (type === 'whatsapp') {
+        modalBody.innerHTML = `<button class="ctrl-btn pinch-target" onclick="window.open('https://web.whatsapp.com','_blank')">فتح واتساب</button>`;
+      } else if (type === 'appstore') {
+        modalBody.innerHTML = `<button class="ctrl-btn pinch-target" onclick="window.open('https://apps.apple.com','_blank')">فتح آب ستور</button>`;
+      } else if (type === 'apple') {
+        modalBody.innerHTML = `<button class="ctrl-btn pinch-target" onclick="window.open('https://www.apple.com','_blank')">فتح موقع آبل</button>`;
+      } else if (type === 'ar-split') {
+        toggleArSplit();
+        modalBody.innerHTML = `<p>وضع تقسيم الشاشة AR/VR: <b>${arSplitEnabled ? 'مفعّل' : 'متوقف'}</b></p>`;
+      } else if (type === 'recenter') {
+        recenterWorld();
+        modalBody.innerHTML = `<p>تم تثبيت المكان الحالي.</p>`;
+      } else if (type === 'sport') {
+        modalBody.innerHTML = `<div id="sp-score" style="margin-bottom:6px;font-weight:700;">النقاط: 0</div><canvas id="sport-canvas" width="380" height="220"></canvas>`;
+        startSport();
+      } else if (type === 'clock') {
+        modalBody.innerHTML = `<div style="font-size:32px;font-weight:800;direction:ltr;">${new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',hour12:true})}</div>`;
+      } else {
+        modalBody.innerHTML = `<p>${name} جاهز.</p>`;
+      }
+      modal.classList.add('open');
+      modalCard.scrollTop = 0;
+      syncRightEye();
+    }
+
+    function closeModal() { stopSport(); modal.classList.remove('open'); syncRightEye(); }
+
+    function startSport() {
+      const c = document.getElementById('sport-canvas');
+      if (!c) return;
+      const sctx = c.getContext('2d');
+      score = 0; playerX = 0;
+      let targetX = (Math.random() - 0.5) * 260;
+      sportTimer = setInterval(() => {
+        const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+        if (pads[0]) playerX += (pads[0].axes[0] || 0) * 8;
+        playerX = Math.max(-160, Math.min(160, playerX - yawOffset * 0.25));
+        sctx.clearRect(0, 0, c.width, c.height);
+        const viewX = c.width / 2 - playerX;
+        sctx.fillStyle = '#38bdf8'; sctx.fillRect(viewX - 18, c.height - 42, 36, 26);
+        const tx = c.width / 2 + targetX - playerX;
+        sctx.fillStyle = '#22c55e'; sctx.beginPath(); sctx.arc(tx, 75, 22, 0, Math.PI * 2); sctx.fill();
+        if (Math.abs(viewX - tx) < 34) {
+          score += 10; targetX = (Math.random() - 0.5) * 260;
+          const el = document.getElementById('sp-score'); if (el) el.textContent = 'النقاط: ' + score;
+        }
+      }, 40);
+    }
+    function stopSport() { if (sportTimer) { clearInterval(sportTimer); sportTimer = null; } }
+
+    function distance(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+    function updateHover(x, y) {
+      let hovered = null;
+      const scope = ccOverlay.classList.contains('open') ? ccOverlay : (modal.classList.contains('open') ? modal : document);
+      document.querySelectorAll('.pinch-target').forEach((el) => el.classList.remove('hovered'));
+      scope.querySelectorAll('.pinch-target').forEach((el) => {
+        if (el.offsetParent === null) return;
+        const r = el.getBoundingClientRect();
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) { el.classList.add('hovered'); hovered = el; }
+      });
+      return hovered;
+    }
+
+    function drawHandOverlay(lm, pinching) {
+      ctx.save();
+      ctx.strokeStyle = pinching ? '#38bdf8' : 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 3;
+      for (const [a, b] of HAND_CONNECTIONS) {
+        const p1 = lm[a], p2 = lm[b];
+        ctx.beginPath();
+        ctx.moveTo(p1.x * canvasEl.width, p1.y * canvasEl.height);
+        ctx.lineTo(p2.x * canvasEl.width, p2.y * canvasEl.height);
+        ctx.stroke();
+      }
+      for (let i = 0; i < lm.length; i++) {
+        const p = lm[i];
+        ctx.beginPath();
+        ctx.arc(p.x * canvasEl.width, p.y * canvasEl.height, (i === 4 || i === 8) ? 7 : 4, 0, Math.PI * 2);
+        ctx.fillStyle = (i === 4 || i === 8) ? '#38bdf8' : '#f8fafc';
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    const hands = new Hands({ locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+    hands.onResults((res) => {
+      ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+      const lm = res.multiHandLandmarks?.[0];
+      if (!lm) {
+        cursorEl.classList.remove('pinching');
+        wasIndexTouch = wasPinkyTouch = wasRingTouch = false;
+        updateHover(-1, -1);
+        return;
+      }
+      const thumb = lm[4], index = lm[8], ring = lm[16], pinky = lm[20];
+      const TOUCH = 0.055;
+      const indexTouch = distance(thumb, index) < TOUCH;
+      const pinkyTouch = distance(thumb, pinky) < TOUCH;
+      const ringTouch = distance(thumb, ring) < TOUCH;
+
+      drawHandOverlay(lm, indexTouch);
+
+      const tx = (isMirrored ? 1 - index.x : index.x) * window.innerWidth;
+      const ty = index.y * window.innerHeight;
+      smoothX += (tx - smoothX) * 0.45; smoothY += (ty - smoothY) * 0.45;
+      cursorEl.style.left = `${smoothX}px`; cursorEl.style.top = `${smoothY}px`;
+      cursorEl.classList.toggle('pinching', indexTouch);
+
+      const now = Date.now();
+      if (modal.classList.contains('open') && now - lastScrollTime > 240) {
+        const maxScroll = Math.max(0, modalCard.scrollHeight - modalCard.clientHeight);
+        if (pinkyTouch && !wasPinkyTouch && modalCard.scrollTop < maxScroll - 2) {
+          modalCard.scrollTop = Math.min(maxScroll, modalCard.scrollTop + 110); showCursorArrow('↓'); lastScrollTime = now; syncRightEye();
+        } else if (ringTouch && !wasRingTouch && modalCard.scrollTop > 2) {
+          modalCard.scrollTop = Math.max(0, modalCard.scrollTop - 110); showCursorArrow('↑'); lastScrollTime = now; syncRightEye();
+        }
+      }
+      wasPinkyTouch = pinkyTouch; wasRingTouch = ringTouch;
+
+      const hovered = updateHover(smoothX, smoothY);
+      if (indexTouch && !wasIndexTouch && now - lastClickTime > 380) {
+        lastClickTime = now;
+        if (hovered && hovered.classList.contains('app-icon')) {
+          openModal(hovered.dataset.app, hovered.querySelector('.emoji')?.textContent || '📱', hovered.dataset.type);
+        } else if (hovered) hovered.click();
+      }
+      wasIndexTouch = indexTouch;
+    });
+
+    function resizeCanvas() { canvasEl.width = window.innerWidth; canvasEl.height = window.innerHeight; }
+    window.addEventListener('resize', resizeCanvas); resizeCanvas();
+
+    async function processFrame() {
+      if (!camRunning) return;
+      if (videoEl.readyState >= 2 && videoEl.videoWidth > 0 && !isProcessing) {
+        isProcessing = true;
+        try { await hands.send({ image: videoEl }); } catch (_) {}
+        isProcessing = false;
+      }
+      rafId = requestAnimationFrame(processFrame);
+    }
+
+    async function startCamera() {
+      stopCameraStream();
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: currentFacing }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false
+        });
+        activeStream = stream; videoEl.srcObject = stream; videoRightEl.srcObject = stream;
+        await videoEl.play();
+        if (arSplitEnabled) await videoRightEl.play();
+        camRunning = true; toggleCamBtn.textContent = 'إيقاف الكاميرا';
+        statusEl.textContent = 'جاهز — المس السبابة بالإبهام للضغط';
+        rafId = requestAnimationFrame(processFrame);
+      } catch (err) {
+        statusEl.textContent = `تعذر تشغيل الكاميرا: ${err.name || err.message}`;
+      }
+    }
+
+    function stopCameraStream() {
+      camRunning = false;
+      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+      if (activeStream) { activeStream.getTracks().forEach((t) => t.stop()); activeStream = null; }
+      videoEl.srcObject = videoRightEl.srcObject = null;
+    }
+
+    function toggleCamera() {
+      if (camRunning) { stopCameraStream(); toggleCamBtn.textContent = 'تشغيل الكاميرا'; statusEl.textContent = 'الكاميرا متوقفة'; }
+      else startCamera();
+    }
+    function flipCamera() {
+      currentFacing = currentFacing === 'user' ? 'environment' : 'user';
+      flipBtn.textContent = currentFacing === 'user' ? 'الكاميرا الخلفية' : 'الكاميرا الأمامية';
+      startCamera();
+    }
+
+    document.querySelectorAll('.app-icon').forEach((icon) => {
+      icon.addEventListener('click', () => openModal(icon.dataset.app, icon.querySelector('.emoji')?.textContent || '📱', icon.dataset.type));
+    });
+
+    setUiDistance(4);
+    startCamera();
+  </script>
+</body>
+</html>
